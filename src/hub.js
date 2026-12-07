@@ -41,7 +41,12 @@ export const DEFAULT_TIMINGS = {
   pollInterval: null, // null: the interval of the configuration
   requestTimeout: 4000,
   followUp: 2500, // re-read after a command, which takes a moment to show
+  offHold: 20_000, // after standby, a player still answering while it falls asleep stays off
+  wakeRetry: 2100, // the core sends one Wake-on-LAN packet per 2 s (429 beyond)
 };
+
+/** Consecutive "switching media" answers (804) tolerated before a reading counts as missed. */
+const MAX_SWITCHING = 5;
 
 export class Hub {
   /**
@@ -50,9 +55,14 @@ export class Hub {
    * @param {Function} [options.fetch] fetch implementation (tests).
    * @param {Object} [options.timings] DEFAULT_TIMINGS overrides (tests).
    * @param {string|null} [options.dataDir] Where the learned MAC addresses are kept.
+   * @param {Function} [options.now] Clock, ms (tests).
    */
-  constructor(gladys, { fetch = globalThis.fetch, timings = {}, dataDir = null } = {}) {
+  constructor(
+    gladys,
+    { fetch = globalThis.fetch, timings = {}, dataDir = null, now = () => Date.now() } = {},
+  ) {
     this.gladys = gladys;
+    this.now = now;
     this.fetch = fetch;
     this.timings = { ...DEFAULT_TIMINGS, ...timings };
     this.store = new MacStore(dataDir);
@@ -89,6 +99,8 @@ export class Hub {
               busy: null,
               misses: 0,
               generation: 0,
+              switching: 0,
+              offUntil: 0,
               model: null,
               firmware: null,
             };
@@ -181,15 +193,21 @@ export class Hub {
           await this.identify(player);
         }
         status = await player.client.readStatus();
+        player.switching = 0;
       } catch (err) {
-        if (err.code === 'busy') {
+        if (err.code === 'busy' && player.switching < MAX_SWITCHING) {
           // Switching media: the next reading tells what plays.
+          player.switching += 1;
           return;
         }
         logger.debug(`Status of player ${player.slot}: ${err.message}`);
       }
       // A command answered meanwhile: its reading is newer than this one.
       if (generation !== player.generation) {
+        return;
+      }
+      if (status !== null && this.now() < player.offUntil) {
+        // Turned off by Gladys: still answering while it falls asleep.
         return;
       }
       if (status === null && player.reachable && player.misses + 1 < MISSES_BEFORE_OFFLINE) {
@@ -328,6 +346,10 @@ export class Hub {
   followUp(player) {
     const timeout = setTimeout(() => {
       this.followUps.delete(timeout);
+      // The address of the slot may have changed meanwhile: that player is gone.
+      if (this.players.get(player.slot) !== player) {
+        return;
+      }
       this.refresh(player).catch(() => {});
     }, this.timings.followUp);
     timeout.unref?.();
@@ -350,6 +372,8 @@ export class Hub {
     } catch (err) {
       throw this.failure(player, err);
     }
+    // And so are those started while it ran: they may have read the state before it.
+    player.generation += 1;
     try {
       await this.apply(player, await player.client.readStatus());
     } catch (err) {
@@ -376,17 +400,18 @@ export class Hub {
    * @returns {Promise<Object>} The success message.
    */
   async powerOn(player) {
+    player.offUntil = 0;
+    if (player.reachable) {
+      // It answers: it is on already.
+      return fill(DONE.done, { name: this.nameOf(player) });
+    }
     player.generation += 1;
     const mac = this.macOf(player);
     let woken = false;
     if (mac) {
-      try {
-        await this.gladys.wakeOnLan(mac, { port: WOL_PORT });
-        woken = true;
-      } catch (err) {
-        logger.warn(`Wake-on-LAN not sent: ${err.message}`);
-      }
+      woken = await this.wake(mac);
     }
+    // A player that only sleeps may still take the power key.
     let keyed = false;
     try {
       await player.client.sendKey(KEYS.power_on);
@@ -403,14 +428,36 @@ export class Hub {
     return fill(keyed ? DONE.done : DONE.waking, { name: this.nameOf(player) });
   }
 
-  /** Standby or full power off; the player is shown off at once (it stops answering). */
-  async powerOffPlayer(player) {
+  /** One Wake-on-LAN packet through the core, again once after its 2 s rate limit. */
+  async wake(mac) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.gladys.wakeOnLan(mac, { port: WOL_PORT });
+        return true;
+      } catch (err) {
+        if (attempt === 0 && err.status === 429) {
+          await new Promise((resolve) => setTimeout(resolve, this.timings.wakeRetry));
+          continue;
+        }
+        logger.warn(`Wake-on-LAN not sent: ${err.message}`);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Standby or full power off (the configured one, unless `mode` is given);
+   * the player is shown off at once and kept off while it falls asleep.
+   */
+  async powerOffPlayer(player, mode = this.powerOff) {
     player.generation += 1;
     try {
-      await player.client.sendKey(this.powerOff === 'power_off' ? KEYS.power_off : KEYS.standby);
+      await player.client.sendKey(mode === 'power_off' ? KEYS.power_off : KEYS.standby);
     } catch (err) {
       throw this.failure(player, err);
     }
+    player.generation += 1;
+    player.offUntil = this.now() + this.timings.offHold;
     await this.apply(player, null);
   }
 

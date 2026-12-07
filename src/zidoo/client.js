@@ -271,19 +271,26 @@ export class ZidooClient {
 
   async readMusic() {
     if (this.musicApi !== 'v1') {
+      let refused;
       try {
         const answer = await this.get(ENDPOINTS.musicStateV2);
         if (typeof answer.state === 'number') {
           this.musicApi = 'v2';
           return musicV2StatusOf(answer);
         }
+        refused = true; // a JSON answer without `state`: no v2 API
       } catch (err) {
-        if (err.code === 'unreachable') {
+        // The video player just answered: a v2 request that hangs on a model
+        // never seen with v2 is an old firmware, not a player gone.
+        if (err.code === 'unreachable' && this.musicApi === 'v2') {
           throw err;
         }
+        // Only a 404 says the endpoint does not exist; a 500 or a bad body
+        // may be a music service still starting: v2 is tried again next time.
+        refused = err.code === 'http' && err.httpStatus === 404;
       }
-      // An older model: no v2 music API (an HTTP error or no `state`).
-      if (this.musicApi === null) {
+      // An older model: no v2 music API. Known for good only on a clear refusal.
+      if (refused && this.musicApi === null) {
         this.musicApi = 'v1';
       }
     }

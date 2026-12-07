@@ -340,3 +340,104 @@ test('a reading slower than a command does not overwrite its result', async (t) 
   await reading;
   assert.equal(gladys.fake.lastState(f('playback_state')), PLAYBACK.PAUSED);
 });
+
+test('a reading started while a command runs does not overwrite its result', async (t) => {
+  const player = new FakeZidoo().playVideo();
+  const { gladys, app, hub } = await createWorld({ players: [player] });
+  t.after(() => app.stop());
+  await createAll(gladys);
+  const entry = hub.players.get(1);
+  const fetch = entry.client.fetch;
+  let releaseCommand;
+  let releaseReading;
+  let readingStarted = false;
+  entry.client.fetch = async (url, options) => {
+    if (url.includes('changeStatus')) {
+      await new Promise((resolve) => {
+        releaseCommand = resolve;
+      });
+      return fetch(url, options);
+    }
+    if (releaseCommand && !readingStarted && url.includes('getPlayStatus')) {
+      readingStarted = true;
+      const answer = await fetch(url, options); // read before the command lands
+      await new Promise((resolve) => {
+        releaseReading = resolve;
+      });
+      return answer;
+    }
+    return fetch(url, options);
+  };
+  const command = gladys.fake.setValue(
+    gladys.fake.discoveredDevices[0],
+    feature(gladys, 'playback_state'),
+    PLAYBACK.PAUSED,
+  );
+  await until(() => releaseCommand, 1000, 'command in flight');
+  const reading = hub.refresh(entry);
+  await until(() => releaseReading, 1000, 'reading in flight');
+  releaseCommand();
+  await command;
+  releaseReading();
+  await reading;
+  assert.equal(gladys.fake.lastState(f('playback_state')), PLAYBACK.PAUSED);
+});
+
+test('a player still answering while it falls asleep stays off', async (t) => {
+  let clock = 1_000_000;
+  const player = new FakeZidoo().playVideo();
+  const world = await createWorld({ players: [player] });
+  t.after(() => world.app.stop());
+  // Same world, with a clock the test moves.
+  world.hub.now = () => clock;
+  await createAll(world.gladys);
+  const { gladys, hub } = world;
+  const ack = await gladys.fake.sceneAction('send_key', { device: ID, key: 'standby' });
+  assert.equal(ack.success, true);
+  assert.equal(gladys.fake.lastState(f('power')), 0, 'off at once');
+  player.online = true; // the real player answers a few more seconds
+  await hub.refreshAll();
+  assert.equal(gladys.fake.lastState(f('power')), 0);
+  clock += 30_000;
+  await hub.refreshAll();
+  assert.equal(gladys.fake.lastState(f('power')), 1, 'an answer after the hold is real');
+});
+
+test('a transient error of the music API v2 does not switch the player to v1', async (t) => {
+  const player = new FakeZidoo().playMusic();
+  const { app, hub } = await createWorld({ players: [player] });
+  t.after(() => app.stop());
+  const { client } = hub.players.get(1);
+  client.musicApi = null;
+  const fetch = client.fetch;
+  client.fetch = async (url, options) =>
+    url.includes('v2/getState') ? new Response('busy', { status: 500 }) : fetch(url, options);
+  await client.readStatus();
+  assert.equal(client.musicApi, null, 'v2 tried again later');
+  client.fetch = fetch;
+  await client.readStatus();
+  assert.equal(client.musicApi, 'v2');
+});
+
+test('Wake-on-LAN is sent again after the core rate limit', async (t) => {
+  const player = new FakeZidoo();
+  player.online = false;
+  const { gladys, app } = await createWorld({
+    players: [player],
+    config: { host_1: player.address, mac_1: '02:00:5e:10:00:01' },
+    timings: { pollInterval: 20, requestTimeout: 200, followUp: 10, wakeRetry: 5 },
+  });
+  t.after(() => app.stop());
+  let calls = 0;
+  const wake = gladys.wakeOnLan.bind(gladys);
+  gladys.wakeOnLan = async (...args) => {
+    calls += 1;
+    if (calls === 1) {
+      throw Object.assign(new Error('Too many requests'), { status: 429 });
+    }
+    return wake(...args);
+  };
+  const ack = await gladys.fake.sceneAction('send_key', { device: ID, key: 'power_on' });
+  assert.equal(ack.success, true);
+  assert.equal(calls, 2);
+});

@@ -26,6 +26,10 @@ export const SCENE_ACTIONS = {
       await hub.powerOn(player);
       return;
     }
+    if (fields.key === 'standby' || fields.key === 'power_off') {
+      await hub.powerOffPlayer(player, fields.key);
+      return;
+    }
     await hub.run(player, (client) => client.sendKey(KEYS[fields.key]));
   },
 
