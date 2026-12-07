@@ -441,3 +441,21 @@ test('Wake-on-LAN is sent again after the core rate limit', async (t) => {
   assert.equal(ack.success, true);
   assert.equal(calls, 2);
 });
+
+test('a music API v2 that hangs on an old firmware switches the player to v1', async (t) => {
+  const player = new FakeZidoo({ musicApi: 'v1' }).playMusic();
+  const { app, hub } = await createWorld({ players: [player] });
+  t.after(() => app.stop());
+  const { client } = hub.players.get(1);
+  client.musicApi = null;
+  const fetch = client.fetch;
+  client.fetch = async (url, options) => {
+    if (url.includes('v2/getState')) {
+      throw new TypeError('timeout');
+    }
+    return fetch(url, options);
+  };
+  const status = await client.readStatus();
+  assert.equal(status.title, 'Clair de lune');
+  assert.equal(client.musicApi, 'v1');
+});

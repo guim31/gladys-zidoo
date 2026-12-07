@@ -401,7 +401,7 @@ export class Hub {
    */
   async powerOn(player) {
     player.offUntil = 0;
-    if (player.reachable) {
+    if (player.reachable && player.misses === 0) {
       // It answers: it is on already.
       return fill(DONE.done, { name: this.nameOf(player) });
     }

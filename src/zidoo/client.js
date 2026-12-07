@@ -287,7 +287,9 @@ export class ZidooClient {
         }
         // Only a 404 says the endpoint does not exist; a 500 or a bad body
         // may be a music service still starting: v2 is tried again next time.
-        refused = err.code === 'http' && err.httpStatus === 404;
+        // A v2 request that hangs (the video player just answered) is an old
+        // firmware too: waiting for it at every reading would slow every command.
+        refused = (err.code === 'http' && err.httpStatus === 404) || err.code === 'unreachable';
       }
       // An older model: no v2 music API. Known for good only on a clear refusal.
       if (refused && this.musicApi === null) {
