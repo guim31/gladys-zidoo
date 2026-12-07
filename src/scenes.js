@@ -1,41 +1,75 @@
 // -----------------------------------------------------------------------------
-// Scene actions (SDK v0.14+, Gladys 5.1+).
+// Scene actions (manifest `scene_actions`, Gladys 5.1+) and the manifest
+// action of the Configuration screen (`actions`).
 //
-// A scene action is an OPERATION a scene author places in a scene, with
-// parameters and a result: "identify this device", "take a snapshot", "clean
-// these rooms". Each one is declared in the manifest `scene_actions` field
-// (key, label, `fields` in the config_schema grammar, scalar `outputs`) and
-// handled here, keyed by that same `key`; index.js registers every entry with
-// `gladys.onSceneAction(key, ...)`.
-//
-// Scene TRIGGERS are the other direction ("this happened"): they are fired by
-// the device that observes the event, see src/devices/motionSensor.js.
-//
-// The rules that matter:
-//   - `fields` arrive RESOLVED: scene variables substituted, defaults applied,
-//     validated by the core; a `"source": "devices"` field is the chosen
-//     device external_id;
-//   - resolve an object of the declared `outputs` (scalars only), readable by
-//     the following actions of the scene, or `undefined` for none. Keys not
-//     declared in the manifest are dropped by the core;
-//   - throwing fails THIS action only: the scene logs it and continues. A
-//     scene action is never a condition: return an output and let the scene
-//     author gate on it;
-//   - never fire a scene event as a consequence of a received action: a scene
-//     bound to that event would loop through the integration.
+// The triggers (`playback_started`, `playback_stopped`) are fired by the hub
+// from the status it reads, whatever started the playback.
 // -----------------------------------------------------------------------------
 
-import { createLogger } from '@gladysassistant/integration-sdk';
-import { signalDevice } from './devices/index.js';
+import { KEYS } from './zidoo/client.js';
+import { ActionFailure, DONE, ERRORS, fill } from './texts.js';
 
-const logger = createLogger({ name: 'scenes' });
+/** Keys of the `send_key` scene action: the remote keys; `power_on` also wakes the player up. */
+export const SCENE_KEYS = Object.keys(KEYS);
+
+/** An Android package name: `com.netflix.ninja`. */
+const PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/i;
 
 export const SCENE_ACTIONS = {
-  // The ack is awaited under the action's `timeout_seconds` (15 s in the
-  // manifest), counted from the moment the scene reaches the action.
-  async identify_device(gladys, { fields, config }) {
-    logger.info(`Scene action identify_device <- ${fields.device}`);
-    const signalled = await signalDevice(gladys, fields.device, config);
-    return { signalled };
+  async send_key(hub, fields) {
+    const player = hub.playerOf(fields.device);
+    if (!SCENE_KEYS.includes(fields.key)) {
+      throw new ActionFailure(ERRORS.unknown_key);
+    }
+    hub.logAction(player, `scene send_key ${fields.key}`);
+    if (fields.key === 'power_on') {
+      await hub.powerOn(player);
+      return;
+    }
+    if (fields.key === 'standby' || fields.key === 'power_off') {
+      await hub.powerOffPlayer(player, fields.key);
+      return;
+    }
+    await hub.run(player, (client) => client.sendKey(KEYS[fields.key]));
+  },
+
+  async open_app(hub, fields) {
+    const player = hub.playerOf(fields.device);
+    const name = typeof fields.package === 'string' ? fields.package.trim() : '';
+    if (!PACKAGE.test(name) || name.length > 200) {
+      throw new ActionFailure(ERRORS.missing_app);
+    }
+    hub.logAction(player, `scene open_app ${name}`);
+    await hub.run(player, (client) => client.openApp(name));
+  },
+};
+
+/** Manifest actions (the buttons of the Configuration screen). */
+export const ACTIONS = {
+  async test_connection(hub) {
+    const players = [...hub.players.values()];
+    if (players.length === 0) {
+      throw new ActionFailure(ERRORS.no_player);
+    }
+    const answered = [];
+    const failed = [];
+    for (const player of players) {
+      const label = `${hub.nameOf(player)} (${player.host.replace(/:9529$/, '')})`;
+      try {
+        const info = await hub.identify(player);
+        const model = [info.model, info.firmware].filter(Boolean).join(', ');
+        answered.push(model ? `${label} — ${model}` : label);
+        await hub.refresh(player);
+      } catch {
+        failed.push(label);
+        await hub.apply(player, null);
+      }
+    }
+    if (answered.length === 0) {
+      throw new ActionFailure(fill(ERRORS.none_answered, { details: failed.join(', ') }));
+    }
+    return failed.length === 0
+      ? fill(DONE.tested, { details: answered.join(', ') })
+      : fill(DONE.some_failed, { details: answered.join(', '), failed: failed.join(', ') });
   },
 };
