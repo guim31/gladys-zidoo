@@ -31,16 +31,20 @@ pushing.
 ## Architecture
 
 ```
-index.js                          SDK wiring only: handlers registered before connect()
-src/devices/index.js              registry of the device blueprints + dispatch helpers
-src/devices/<type>.js             one device type per file (buildDevice, onPoll, onSetValue...)
-src/scenes.js                     scene action handlers (manifest `scene_actions`)
-src/widgets.js                    dashboard widget handlers (manifest `widgets`)
+index.js                          SDK wiring only: creates the client, registerHandlers, connect()
+src/app.js                        every handler registered before connect() (driven by the tests)
+src/hub.js                        players, internal polling timer, commands, Wake-on-LAN, scene events
+src/zidoo/client.js               HTTP client of the Zidoo control API, status parsing, remote keys
+src/devices.js                    one Gladys device per player slot, states and now-playing snapshot
+src/scenes.js                     scene actions (send_key, open_app) and the test_connection action
+src/widgets.js                    dashboard widget `remote`
+src/texts.js                      every text of the container, in en/fr/de/es
 src/config.js                     DEFAULT_CONFIG (mirrors the manifest defaults) + normalization
-src/weather.js                    example driver (Open-Meteo)
+src/store.js                      learned MAC addresses, in /data/zidoo-macs.json
+tools/fake-zidoo-server.js        the fake player as an HTTP server (Docker checks)
 gladys-assistant-integration.json manifest: name, config_schema, actions, image...
-docs/en.md, docs/fr.md            user documentation, re-hosted by Gladys (mandatory)
-test/                             node --test, against the SDK's fake Gladys (integration-sdk/testing)
+docs/{en,fr,de,es}.md             user documentation, re-hosted by Gladys (mandatory)
+test/                             node --test, against the SDK's fake Gladys and test/helpers/fakeZidoo.js
 .github/scripts/release.mjs       release helpers (manifest bump, changelog), tested in test/
 ```
 
@@ -259,3 +263,21 @@ long, et sur un « Sie »/« Ihr… » de politesse en allemand. Le store exige 
 - Docs `en`, `fr`, `de`, `es` avec les mêmes sections.
 - Chauffe, ouverture, sécurité : ne rien rendre pilotable « comme un thermostat » ou par un assistant
   vocal quand une erreur serait dangereuse (leçon d'OctoPrint).
+
+## Intégration Zidoo
+
+- **API** : `http://<lecteur>:9529/<endpoint>` (doc officielle https://apidoc.zidoo.tv, en chinois, exemples de
+  réponses repris dans `test/fixtures/zidoo/`). JSON avec `status: 200` ; le lecteur vidéo répond `806` quand rien ne
+  joue et `804` pendant un changement de média (traité comme « relevé à refaire », sans événement).
+- **Musique** : API v2 (`ZidooMusicControl/v2/getState`, sans champ `status`, `state` 3 = lecture, 4 = pause) sur les
+  modèles récents, v1 (`ZidooMusicControl/getPlayStatus`) sur les anciens ; le client bascule en v1 au premier refus
+  de la v2. Positions et durées en **millisecondes**. Le seek vidéo s'écrit `seekTo?positon=` (faute de l'API).
+- **Volume** : l'API ne donne aucun niveau pour le lecteur vidéo (seulement `volumeData` en musique v2 sur certains
+  modèles) et ne documente pas de réglage : volume et muet sont des touches, pas des fonctionnalités `music/volume`.
+- **Marche** : allumé = le lecteur répond. Éteindre = `Key.PowerOn.Standby` ou `Key.PowerOn.Poweroff` (réglage
+  `power_off`), l'état passe aussitôt à 0. Allumer = `gladys.wakeOnLan(mac, { port: 9517 })` (port de la doc Zidoo,
+  `network_wake: true`, Gladys ≥ 5.2) + `Key.PowerOn` au cas où le lecteur réponde encore. MAC : réglage `mac_N`,
+  sinon `net_mac` de `getModel`, gardée dans `/data/zidoo-macs.json` pour un lecteur éteint au redémarrage.
+- **Pas d'authentification** gérée (en-tête `X-Auth-PSK` de certains firmwares, vu dans `zidoo-player`) : à ajouter
+  si un utilisateur la rencontre.
+- Développée **sans le matériel** : faux lecteur `test/helpers/fakeZidoo.js` fidèle à la doc.

@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "isPlay": true,
+  "music": {
+    "id": 12,
+    "type": 0,
+    "title": "Clair de lune",
+    "artist": "Claude Debussy",
+    "album": "Suite bergamasque",
+    "number": 3,
+    "uri": "/storage/emulated/0/Music/clair-de-lune.flac",
+    "extension": "flac",
+    "channels": 2,
+    "bits": 16,
+    "SampleRate": 44100,
+    "bitrate": "1.02 Mbps"
+  },
+  "state": { "playing": true, "position": 61000, "duration": 300000 }
+}

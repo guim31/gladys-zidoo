@@ -28,8 +28,13 @@ Gladys before reporting a problem.
 
 ## Scope
 
+The integration handles no secret: the Zidoo control API has no authentication. It stores in `/data` only the MAC
+address each player reports (`zidoo-macs.json`), to wake it up by Wake-on-LAN after a restart. It only sends HTTP
+requests to the player addresses typed in the configuration, on the local network, and asks the Gladys core to send
+a Wake-on-LAN packet to those MAC addresses.
+
 In scope: the code of this repository and the Docker image it publishes.
 
 Out of scope: Gladys Assistant itself (see its
 [security policy](https://github.com/GladysAssistant/Gladys/security/policy)),
-and the third-party services and devices the integration talks to.
+and the Zidoo players and their firmware.

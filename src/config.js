@@ -1,45 +1,115 @@
 // -----------------------------------------------------------------------------
-// Integration configuration.
-//
-// The configuration is filled in by the user in Gladys, from the `config_schema`
-// declared in `gladys-assistant-integration.json`. The SDK fetches it for you
-// (`gladys.getConfig()`) and notifies you of every change through
-// `gladys.onConfigUpdated()`.
-//
-// This module only provides defaults and normalizes the received object, so the
-// rest of the code never has to deal with `undefined`.
+// Integration configuration (manifest `config_schema`): up to three players,
+// an address and an optional MAC address each, the reading interval, what
+// "off" does, and the language of the texts the container produces.
 // -----------------------------------------------------------------------------
 
-// Defaults: they MUST stay consistent with the `default` values declared in the
-// `config_schema` of the manifest.
+import { withPort } from './zidoo/client.js';
+
+export const LANGUAGES = ['en', 'fr', 'de', 'es'];
+
+/** Number of player slots (`host_1` … `host_3`). Slots are the device ids: forever. */
+export const SLOTS = [1, 2, 3];
+
+export const POWER_OFF_MODES = ['standby', 'power_off'];
+
+/** Reading interval bounds, in seconds (an integer field: the form has no step). */
+export const INTERVAL = { min: 2, max: 60 };
+
+// Defaults: they MUST match the `default` values of the manifest
+// (test/manifest.test.js checks it).
 export const DEFAULT_CONFIG = {
-  latitude: 48.8566, // Paris
-  longitude: 2.3522,
-  unit: 'celsius', // 'celsius' | 'fahrenheit'
-  // Seconds between two reads of the polled sensors. Gladys polls at most once
-  // a minute: slower intervals are applied by skipping polls (see
-  // createPoller in src/devices/index.js).
-  poll_frequency: 300,
-  // Reserved key (NOT in config_schema): because the manifest declares both
-  // 'local' and 'cloud' in its `transports` field, Gladys shows a standard
-  // "Prefer the local connection" toggle and sends the user's choice here.
-  // Read-only for the integration; defaults to true.
-  GLADYS_PREFER_LOCAL: true,
+  host_1: '',
+  mac_1: '',
+  host_2: '',
+  mac_2: '',
+  host_3: '',
+  mac_3: '',
+  interval: 5,
+  power_off: 'standby',
+  language: 'fr',
 };
 
 /**
- * Merge the user config with the defaults.
- * @param {Record<string, unknown>} raw config returned by the SDK
+ * Cleans an address typed by the user: `http://192.0.2.10:9529/` → `192.0.2.10:9529`.
+ *
+ * @param {unknown} raw The field value.
+ * @returns {{ host: string|null, invalid: boolean }} `address:port` (null when empty).
+ */
+export function parseHost(raw) {
+  const text = String(raw ?? '').trim();
+  if (text === '') {
+    return { host: null, invalid: false };
+  }
+  const host = withPort(
+    text
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '')
+      .toLowerCase(),
+  );
+  return host ? { host, invalid: false } : { host: null, invalid: true };
+}
+
+/**
+ * `AA-BB-CC-DD-EE-FF`, `aabb.ccdd.eeff` or `aabbccddeeff` → `aa:bb:cc:dd:ee:ff`.
+ *
+ * @param {unknown} raw The field value.
+ * @returns {{ mac: string|null, invalid: boolean }} The MAC address (null when empty).
+ */
+export function parseMac(raw) {
+  const text = String(raw ?? '').trim();
+  if (text === '') {
+    return { mac: null, invalid: false };
+  }
+  const hex = text.replace(/[:\-.\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(hex)) {
+    return { mac: null, invalid: true };
+  }
+  return { mac: hex.match(/../g).join(':'), invalid: false };
+}
+
+/** The interval in seconds, within its bounds; the default when not a number. */
+export function parseInterval(raw) {
+  const value = Number(String(raw ?? '').replace(',', '.'));
+  if (!Number.isFinite(value) || String(raw ?? '').trim() === '') {
+    return DEFAULT_CONFIG.interval;
+  }
+  return Math.min(INTERVAL.max, Math.max(INTERVAL.min, Math.round(value)));
+}
+
+/**
+ * @param {Record<string, unknown>} [raw] The config returned by the SDK.
+ * @returns {{ players: Array<{ slot: number, host: string, mac: string|null }>,
+ *   invalid: number[], invalidMac: number[], interval: number, powerOff: string,
+ *   language: string }}
  */
 export function normalizeConfig(raw = {}) {
+  const players = [];
+  const invalid = [];
+  const invalidMac = [];
+  for (const slot of SLOTS) {
+    const { host, invalid: bad } = parseHost(raw?.[`host_${slot}`]);
+    const { mac, invalid: badMac } = parseMac(raw?.[`mac_${slot}`]);
+    if (bad) {
+      invalid.push(slot);
+    } else if (host && !players.some((player) => player.host === host)) {
+      // The same player typed twice would be two devices: the first slot wins.
+      players.push({ slot, host, mac });
+      if (badMac) {
+        invalidMac.push(slot);
+      }
+    }
+  }
+  const language = LANGUAGES.includes(raw?.language) ? raw.language : DEFAULT_CONFIG.language;
+  const powerOff = POWER_OFF_MODES.includes(raw?.power_off)
+    ? raw.power_off
+    : DEFAULT_CONFIG.power_off;
   return {
-    ...DEFAULT_CONFIG,
-    ...raw,
-    // Force the types: config may arrive as strings from a form.
-    latitude: Number(raw.latitude ?? DEFAULT_CONFIG.latitude),
-    longitude: Number(raw.longitude ?? DEFAULT_CONFIG.longitude),
-    poll_frequency: Number(raw.poll_frequency ?? DEFAULT_CONFIG.poll_frequency),
-    // The preference is a boolean; anything but an explicit false means true.
-    GLADYS_PREFER_LOCAL: raw.GLADYS_PREFER_LOCAL !== false,
+    players,
+    invalid,
+    invalidMac,
+    interval: parseInterval(raw?.interval),
+    powerOff,
+    language,
   };
 }

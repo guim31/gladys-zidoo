@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "video": {
+    "status": 1,
+    "rs232Status": 1,
+    "title": "The Revenant",
+    "path": "/emby/videos/33370/stream.bluray",
+    "currentPosition": 3117,
+    "duration": 9381376,
+    "width": 1920,
+    "height": 1080,
+    "fps": 23.97599983215332,
+    "formt": "H264",
+    "filesize": "",
+    "bitrate": "",
+    "output": "1920X1080P @ 23.976Hz YUV444 10Bits SDR",
+    "subtitleInfo": "Off (0/13)",
+    "audioInfo": " DTS-HD MA 7.1 48.0KHz (1/5)"
+  },
+  "subtitle": { "index": 0, "information": "Off (0/13)" },
+  "audio": { "index": 0, "information": " DTS-HD MA 7.1 48.0KHz (1/5)" },
+  "playMode": { "index": 0, "information": "Off" },
+  "zoom": { "index": 1, "information": "Original" },
+  "3D": { "index": -1, "information": "", "isMvc3D": false }
+}
